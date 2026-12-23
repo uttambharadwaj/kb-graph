@@ -216,6 +216,12 @@ const COMMANDS = {
     valueEq: ['--project'],
     run: a => import('../src/state.js').then(m => m.runConsolidateStateCli(a)),
   },
+  hub: {
+    summary: 'Run a team hub: a separate store of notes people chose to share, with a login per person',
+    args: '<serve | add <name> | new-token <name> | revoke <name> | people>',
+    valueEq: ['--host', '--port'],
+    run: a => import('../src/cli/hub-cli.js').then(m => m.runHubCli(a)),
+  },
   'entity-merge': {
     summary: 'Merge a fact-graph entity into a canonical one',
     args: '<from> <to>',
