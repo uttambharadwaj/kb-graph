@@ -294,6 +294,28 @@ describe('harvest candidate selection', () => {
     assert.strictEqual(selectWork(candidates).length, 4);
   });
 
+  it('stops at the first transcript when Claude rejects the credentials', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'kb-roots-'));
+    const settled = (Date.now() - 45 * 60 * 1000) / 1000;
+    for (const name of ['a', 'b', 'c']) {
+      const path = join(root, `${name}.jsonl`);
+      writeFileSync(path, '{}\n');
+      utimesSync(path, settled, settled);
+    }
+    let calls = 0;
+    const summary = await runHarvest({
+      searchRoots: [root],
+      sinceHours: 1,
+      harvestOne: async () => {
+        calls++;
+        throw Object.assign(new Error('claude credentials rejected'), { code: 'CLAUDE_AUTH' });
+      },
+    });
+    assert.strictEqual(calls, 1);
+    assert.strictEqual(summary.credentialsRejected, true);
+    rmSync(root, { recursive: true, force: true });
+  });
+
   it('makes bounded progress on old never-watermarked Codex transcripts even under recent traffic', async () => {
     const root = mkdtempSync(join(tmpdir(), 'kb-roots-'));
     const longCodexMessage = (text) => JSON.stringify({

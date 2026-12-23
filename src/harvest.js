@@ -15,7 +15,7 @@ import {
   MAX_EXTRACT_CHARS,
 } from './extract.js';
 import { sqlTimestamp } from './facts.js';
-import { runClaudeJSON } from './claude-cli.js';
+import { isClaudeAuthError, runClaudeJSON } from './claude-cli.js';
 import { writeNote, WRITE_SKIP_REASON } from './write-note.js';
 import { HARVEST_SOURCE_PREFIX } from './tiers.js';
 import { WRITE_DECISION_SOURCE } from './write-meter.js';
@@ -509,6 +509,7 @@ async function harvestTranscript(path, mtime, {
         break;
       } catch (err) {
         console.error(`  lessons pass attempt ${attempt} failed: ${err.message}`); // transient CLI exits happen unattended
+        if (isClaudeAuthError(err)) throw err; // not transient, and not this transcript's fault
       }
     }
     if (!ok) {
@@ -647,7 +648,7 @@ export async function runHarvest({
 
   const summary = { sessions: 0, facts: 0, notes: 0, errors: 0, transcriptErrors: 0, chunkErrors: 0, lessonErrors: 0, pending, tooShort: 0, partial: 0, contested: 0,
     unreadByLessons: 0, unreadByFacts: 0, coverageComplete: true, coveragePending: 0, partialProgress: false,
-    notReached: pending - work.length, printModeCalls, inFlight };
+    notReached: pending - work.length, printModeCalls, inFlight, credentialsRejected: false };
   for (const { path, mtime, sessionId: candidateSessionId = null } of work) {
     try {
       const r = await harvestOne(path, mtime, {
@@ -717,6 +718,10 @@ export async function runHarvest({
       summary.errors++;
       console.error(`${basename(path)}: ${err.message}`);
       // No watermark update — retried next run.
+      if (isClaudeAuthError(err)) {
+        summary.credentialsRejected = true;
+        break; // every remaining transcript would fail the same way
+      }
     }
   }
 

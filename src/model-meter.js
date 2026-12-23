@@ -9,6 +9,21 @@ import { getDb } from './db.js';
 // caller's own error handling, and a meter is not a log.
 const ERROR_MAX_CHARS = 200;
 
+// Whether the newest model call was turned away for its credentials, and since
+// when. Read from the meter rather than kept as separate state, so the next
+// successful call clears it. `errorText` is claude-cli.js's fixed message,
+// passed in because that module imports this one.
+export function rejectedCredentials(errorText) {
+  const db = getDb();
+  const latest = db.prepare('SELECT error, created_at FROM model_calls ORDER BY id DESC LIMIT 1').get();
+  if (latest?.error !== errorText) return null;
+  const { since, failures } = db.prepare(`
+    SELECT MIN(created_at) AS since, COUNT(*) AS failures FROM model_calls
+    WHERE error = ? AND id > COALESCE((SELECT MAX(id) FROM model_calls WHERE ok = 1), 0)
+  `).get(errorText);
+  return { since, failures, latest: latest.created_at };
+}
+
 // Never let telemetry break a model call: insert failures are swallowed so the
 // caller still gets its result (or its error), but logged loudly since a
 // silent failure here means the meter quietly goes blind -- same contract as

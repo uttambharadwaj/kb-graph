@@ -8,6 +8,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getDb, getHealth, getMeta } from '../src/db.js';
+import { CLAUDE_AUTH_ERROR } from '../src/claude-cli.js';
 import { addFact } from '../src/facts.js';
 import { JOBS, staleAfterHours } from '../src/jobs.js';
 import { HOOK_ERROR_LOG, LOGS_DIR } from '../src/paths.js';
@@ -244,5 +245,22 @@ describe('reconciliation heartbeat', () => {
       getHealth().warnings.some(w => w.includes('reconcile last failed') && w.includes('model exploded for health')),
       'health should surface the reconciliation failure instead of only reporting stale age'
     );
+  });
+});
+
+describe('rejected Claude credentials', () => {
+  const logCall = (ok, error, at) => getDb().prepare(
+    "INSERT INTO model_calls (caller, model, prompt_chars, duration_ms, ok, error, created_at) VALUES ('probe', 'haiku', 1, 1, ?, ?, ?)",
+  ).run(ok, error, at);
+  const warning = () => getHealth().warnings.find(w => w.includes("rejected the KB's credentials"));
+
+  it('says so from the first rejection until a call succeeds', () => {
+    logCall(1, null, '2026-11-26 10:00:00');
+    assert.strictEqual(warning(), undefined);
+    logCall(0, CLAUDE_AUTH_ERROR, '2026-11-28 17:22:00');
+    logCall(0, CLAUDE_AUTH_ERROR, '2026-11-29 08:00:00');
+    assert.match(warning(), /since 2026-11-28 17:22:00 UTC \(2 failed calls\)/);
+    logCall(1, null, '2026-12-01 09:00:00');
+    assert.strictEqual(warning(), undefined);
   });
 });

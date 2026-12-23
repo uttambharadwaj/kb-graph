@@ -1,7 +1,10 @@
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
 import { readFileSync, statSync } from 'fs';
-import { DB_PATH, HOOK_ERROR_LOG } from './paths.js';
+import { join } from 'path';
+import { DB_PATH, HOOK_ERROR_LOG, KB_DIR } from './paths.js';
+import { CLAUDE_AUTH_ERROR } from './claude-cli.js';
+import { rejectedCredentials } from './model-meter.js';
 import { normalizeTagString, splitTags, canonicalTag, tagSpellings, getTagAliasMap } from './tags.js';
 import { STALE_AFTER } from './jobs.js';
 import {
@@ -2178,6 +2181,16 @@ export function getHealth({ recordBacklog = false } = {}) {
   const reindexRefusal = getMeta('last_reindex_refusal');
 
   const warnings = [];
+  const rejected = rejectedCredentials(CLAUDE_AUTH_ERROR);
+  if (rejected) {
+    warnings.push(
+      `Claude has rejected the KB's credentials since ${rejected.since} UTC (${rejected.failures} failed calls) — `
+      + 'automatic capture, state notes and synthesis are stopped; '
+      + (process.env.ANTHROPIC_API_KEY
+        ? `ANTHROPIC_API_KEY is set (check ${join(KB_DIR, '.env')}) and overrides the claude login: replace or remove it, then restart the KB daemon`
+        : "run 'claude' and sign in again"),
+    );
+  }
   // Both remedies are long-running and neither is free, so each says what it
   // costs and what it touches: nobody should run an unbounded command against
   // the store that holds everything on the strength of a one-word imperative.

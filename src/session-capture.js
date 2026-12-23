@@ -47,6 +47,9 @@ const DELAY_MS = {
 const RETRY_MS = 5 * 60 * 1000;
 const MAX_RETRY_MS = 6 * 60 * 60 * 1000;
 const LEASE_MS = 10 * 60 * 1000;
+// While Claude rejects the credentials, one session tests them this often and
+// the rest of the queue waits untouched.
+export const CREDENTIALS_RETRY_MS = 30 * 60 * 1000;
 
 const reasonRank = reason => ({ activity: 1, precompact: 2, session_end: 3 })[reason] || 0;
 const safeReason = reason => Object.hasOwn(DELAY_MS, reason) ? reason : 'activity';
@@ -383,6 +386,23 @@ function removeOwnedLease(workingPath, owner) {
   if (current?.lease?.owner === owner) rmSync(workingPath, { force: true });
 }
 
+// Holds the item without counting an attempt: the session did nothing wrong,
+// and a long backoff would keep it waiting after the key is fixed.
+function requeueForCredentials(queuePath, workingPath, owner, request, now) {
+  const retry = { ...request, dueAt: now + RETRY_MS, lastError: 'claude credentials rejected' };
+  if (!existsSync(queuePath)) atomicJson(queuePath, retry);
+  removeOwnedLease(workingPath, owner);
+  captureLog({ event: 'held', key: request.key, reason: 'claude_credentials_rejected' });
+}
+
+async function credentialsOnHold(now) {
+  const [{ rejectedCredentials }, { CLAUDE_AUTH_ERROR }] = await Promise.all([
+    import('./model-meter.js'), import('./claude-cli.js'),
+  ]);
+  const rejected = rejectedCredentials(CLAUDE_AUTH_ERROR);
+  return Boolean(rejected) && now - Date.parse(`${rejected.latest.replace(' ', 'T')}Z`) < CREDENTIALS_RETRY_MS;
+}
+
 function requeueIncomplete(queuePath, workingPath, owner, request, now) {
   const retry = {
     ...request,
@@ -406,6 +426,7 @@ export async function processSessionCaptureQueue({
   const processable = dueQueueFiles(now).filter(
     ({ request }) => request.agent !== AGENT.CURSOR || !cursorCaptureDeclineReason(),
   );
+  if (processable.length && await credentialsOnHold(now)) return result;
   for (const { name, request } of processable.slice(0, limit)) {
     const queuePath = join(SESSION_CAPTURE_QUEUE_DIR, name);
     const claim = claimQueueItem(queuePath, request, now);
@@ -441,6 +462,10 @@ export async function processSessionCaptureQueue({
           facts: false,
           maintenance: false,
         });
+        if (summary.credentialsRejected) {
+          requeueForCredentials(queuePath, workingPath, leaseOwner, request, now);
+          break;
+        }
         if (summary.errors > 0) throw new Error(`harvest reported ${summary.errors} extraction error(s)`);
         if (summary.coverageComplete !== true) {
           requeueIncomplete(queuePath, workingPath, leaseOwner, request, now);
