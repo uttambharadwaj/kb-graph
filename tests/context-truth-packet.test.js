@@ -14,8 +14,8 @@ const { getToolDefinitions } = await import('../src/tools.js');
 
 const contextTool = getToolDefinitions().find(tool => tool.name === 'kb_context');
 
-async function context(query, limit = 15) {
-  const response = await contextTool.handler({ query, limit });
+async function context(query, limit = 15, filters = {}) {
+  const response = await contextTool.handler({ query, limit, ...filters });
   assert.ok(!response.isError, response.content[0].text);
   const text = response.content[0].text;
   const separator = text.indexOf('\n\n');
@@ -288,5 +288,30 @@ describe('kb_context truth packet', () => {
 
     const exactRows = await context('exactrow service');
     assert.strictEqual(exactRows.partial, undefined);
+  });
+
+  it('does not match an entity on a filler word in the question', async () => {
+    addFact('and', 'contains', 'nothing useful');
+    const packet = await context('falcon service and status');
+    assert.ok(!packet.matched_entities.some(entity => entity.id === 'and'));
+  });
+
+  it('keeps a project question inside the project and includes its state note', async () => {
+    const add = (project, type, title, updatedAt) => {
+      const { id } = insertDocument({ title, content: `${title}. Zephyr rollout.`, doc_type: type, source: `vault:${title}` });
+      getDb().prepare(
+        'INSERT INTO vault_files (vault_path, content_hash, document_id, title, note_type, project) VALUES (?, ?, ?, ?, ?, ?)',
+      ).run(`${title}.md`, title, id, title, type, project);
+      getDb().prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(updatedAt, id);
+    };
+    for (let i = 0; i < 4; i++) add('other', 'lesson', `Zephyr elsewhere ${i}`, '2026-10-01 00:00:00');
+    for (let i = 0; i < 4; i++) add('mine', 'lesson', `Zephyr here ${i}`, '2026-10-02 00:00:00');
+    add('mine', 'state', 'Older state', '2026-08-01 00:00:00');
+    add('mine', 'state', 'Newest state', '2026-09-01 00:00:00');
+
+    const { documents } = await context('zephyr', 3, { project: 'mine' });
+    assert.strictEqual(documents.length, 3);
+    assert.ok(documents.every(doc => !doc.title.includes('elsewhere')));
+    assert.strictEqual(documents.at(-1).title, 'Newest state');
   });
 });
