@@ -63,6 +63,13 @@ const fakeTree = join(tmp, 'fake-tree.sh');
 writeFileSync(fakeTree, '#!/bin/sh\nsleep 30 &\necho $! > "$KB_DIR/provider-child.pid"\nwait\n');
 chmodSync(fakeTree, 0o755);
 
+const fakeRejectedKey = join(tmp, 'fake-rejected-key.sh');
+writeFileSync(fakeRejectedKey, `#!/bin/sh
+echo '{"is_error":true,"api_error_status":401,"result":"Invalid API key: secret-transcript-content"}'
+exit 1
+`);
+chmodSync(fakeRejectedKey, 0o755);
+
 // CLAUDE_PATH is read at module load — set it before importing.
 process.env.CLAUDE_PATH = fakeEcho;
 const { runClaude } = await import('../src/claude-cli.js');
@@ -292,6 +299,16 @@ describe('model call metering', () => {
     assert.match(row.error, /stderr \d+ bytes/);
     assert.doesNotMatch(row.error, /bad input/);
     assert.strictEqual(row.response_chars, null, 'nothing came back on a failed call');
+  });
+
+  it('names rejected credentials, without repeating what the CLI said', async () => {
+    process.env.CLAUDE_PATH = fakeRejectedKey;
+    const mod = await import('../src/claude-cli.js?bin=meter-auth');
+    await assert.rejects(
+      mod.runClaude('a prompt', { caller: 'meter-probe' }),
+      err => mod.isClaudeAuthError(err) && !err.message.includes('secret'),
+    );
+    assert.strictEqual(modelCalls().at(-1).error, mod.CLAUDE_AUTH_ERROR);
   });
 
   it('records a failure row for a timeout, named as a timeout rather than a bare exit code', async () => {

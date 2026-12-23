@@ -1,5 +1,5 @@
 import { basename } from 'path';
-import { searchDocuments } from './db.js';
+import { searchDocuments, STOP_WORDS } from './db.js';
 import { canonicalEntityId } from './facts.js';
 import { reviewedFactGroupStates } from './fact-reviews.js';
 
@@ -19,7 +19,7 @@ const MAX_ENTITY_TERMS = 200;
 // literally named status and return a confident-looking answer to an ambiguous
 // question.
 const GENERIC_ENTITIES = new Set([
-  'agent', 'current', 'evidence', 'fact', 'facts', 'history', 'knowledge',
+  'agent', 'current', 'evidence', 'fact', 'facts', 'history', 'knowledge', 'next',
   'project', 'application', 'component', 'repo', 'server', 'service',
   'stale', 'state', 'status', 'system', 'tool', 'workstream',
 ]);
@@ -27,7 +27,7 @@ const GENERIC_ENTITIES = new Set([
 const groupKey = (subject, predicate) => `${subject}\0${predicate}`;
 
 function entityTermAllowed(id, queryId) {
-  return id && (!GENERIC_ENTITIES.has(id) || id === queryId);
+  return id && ((!GENERIC_ENTITIES.has(id) && !STOP_WORDS.has(id)) || id === queryId);
 }
 
 function entityTerms(queryId) {
@@ -100,12 +100,24 @@ function matchesFilters(doc, { project, type }) {
   return (!project || doc.project === project) && (!type || doc.type === type);
 }
 
+// The newest state note is the one answer a project-scoped question always
+// wants, and it rarely shares words with the question.
+function projectStateNote(db, project) {
+  const id = db.prepare(`
+    SELECT d.id FROM vault_files vf JOIN documents d ON d.id = vf.document_id
+    WHERE vf.project = ? AND vf.note_type = 'state' AND vf.missing_at IS NULL
+      AND d.detached_at IS NULL AND d.superseded_at IS NULL
+    ORDER BY d.updated_at DESC, d.id DESC LIMIT 1
+  `).get(project)?.id;
+  return id ? briefing(rowsById(db, [id]).get(id)) : null;
+}
+
 function currentDocuments(db, { query, limit, project, type }) {
-  const results = searchDocuments(query, limit);
+  const results = searchDocuments(query, limit, { project, type });
   const documents = orderedBriefings(db, results);
 
-  // Preserve kb_context's existing project/type behavior: a filter is also a
-  // request for recent documents in that slice, even when FTS did not rank them.
+  // A filter is also a request for recent documents in that slice, even when
+  // FTS did not rank them.
   if (project || type) {
     let sql = `
       SELECT d.id
@@ -129,7 +141,12 @@ function currentDocuments(db, { query, limit, project, type }) {
       if (row) documents.push(briefing(row));
     }
   }
-  return documents.slice(0, limit);
+  const page = documents.slice(0, limit);
+  if (project && !type && limit > 1 && !page.some(doc => doc.type === 'state')) {
+    const state = projectStateNote(db, project);
+    if (state) page.splice(limit - 1, 1, state);
+  }
+  return page;
 }
 
 function supersededDocuments(db, { query, limit, project, type, current }) {

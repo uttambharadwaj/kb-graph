@@ -11,10 +11,12 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CLAUDE_AUTH_ERROR } from '../src/claude-cli.js';
 import { startDaemon } from '../src/daemon.js';
+import { getDb } from '../src/db.js';
 import { LOGS_DIR } from '../src/paths.js';
 import {
-  CURSOR_CAPTURE_DISABLED_MARKER, CURSOR_CAPTURE_ENABLED_MARKER,
+  CREDENTIALS_RETRY_MS, CURSOR_CAPTURE_DISABLED_MARKER, CURSOR_CAPTURE_ENABLED_MARKER,
   SESSION_CAPTURE_DECLINE_REASON, SESSION_CAPTURE_LOG,
   SESSION_CAPTURE_QUEUE_DIR, SESSION_CAPTURE_RECEIPT_DIR, captureRequest,
   enqueueSessionCapture, ensureSessionCaptureDirectories,
@@ -619,6 +621,39 @@ describe('session capture queue', () => {
     assert.equal(files(SESSION_CAPTURE_QUEUE_DIR).filter(name => name.endsWith('.json')).length, 1);
     assert.equal(files(SESSION_CAPTURE_RECEIPT_DIR).length, 0);
     assert.equal(sessionCaptureQueueStatus(2001).failed, 1);
+  });
+
+  it('holds the whole queue while Claude rejects the credentials, then resumes', async () => {
+    const start = Date.parse('2026-11-28T17:22:00Z');
+    for (const id of ['s-auth-1', 's-auth-2']) {
+      enqueueSessionCapture({ hookInput: { session_id: id, transcript_path: transcript(`${id}.jsonl`) }, agent: 'claude', reason: 'session_end' }, { now: start });
+    }
+    const calls = [];
+    const reject = async () => {
+      calls.push('rejected');
+      getDb().prepare(
+        "INSERT INTO model_calls (caller, model, prompt_chars, duration_ms, ok, error, created_at) VALUES ('probe', 'haiku', 1, 1, 0, ?, '2026-11-28 17:22:00')",
+      ).run(CLAUDE_AUTH_ERROR);
+      return { sessions: 1, errors: 1, credentialsRejected: true };
+    };
+    const accept = async () => {
+      calls.push('accepted');
+      return { sessions: 1, notes: 0, tooShort: 0, errors: 0, coverageComplete: true };
+    };
+
+    try {
+      await processSessionCaptureQueue({ limit: 2, now: start, runHarvestFn: reject });
+      assert.deepEqual(calls, ['rejected'], 'one session is enough to learn the key is bad');
+      assert.equal(sessionCaptureQueueStatus(start).failed, 0, 'the session is not blamed for it');
+
+      await processSessionCaptureQueue({ now: start + CREDENTIALS_RETRY_MS - 1, runHarvestFn: accept });
+      assert.deepEqual(calls, ['rejected'], 'nothing is tried during the hold');
+
+      const result = await processSessionCaptureQueue({ limit: 2, now: start + CREDENTIALS_RETRY_MS, runHarvestFn: accept });
+      assert.equal(result.processed, 2);
+    } finally {
+      getDb().prepare("DELETE FROM model_calls WHERE caller = 'probe'").run();
+    }
   });
 
   it('ignores malformed queue JSON before sorting or processing due work', async () => {

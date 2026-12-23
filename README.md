@@ -311,6 +311,13 @@ file because its content resembles an existing note.
 - Back up both the SQLite data directory and the vault. One is not a complete
   replacement for the other.
 
+## Sharing with a team
+
+Your KB stays private to you. `node bin/kb.js hub` runs a separate store for notes people
+choose to share: each person signs in with their own token, every note carries
+its author, and a correction replaces the old note for everyone. See
+[Team hub](docs/team-hub.md).
+
 ## More documentation
 
 - [Onboarding and verification](docs/ONBOARDING.md)

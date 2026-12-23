@@ -42,6 +42,25 @@ export const CLAUDE_MAX_STDOUT_BYTES = 2 * 1024 * 1024;
 export const CLAUDE_MAX_STDERR_BYTES = 64 * 1024;
 const FORCE_KILL_DELAY_MS = 1000;
 
+// Rejected credentials fail every call alike, so callers stop instead of
+// retrying one session after another. The message is fixed text: the CLI's own
+// words can repeat the prompt, and prompts carry transcripts.
+export const CLAUDE_AUTH_ERROR_CODE = 'CLAUDE_AUTH';
+export const CLAUDE_AUTH_ERROR = 'claude credentials rejected';
+export const isClaudeAuthError = err => err?.code === CLAUDE_AUTH_ERROR_CODE;
+
+function credentialsRejected(stdout) {
+  try {
+    const envelope = JSON.parse(stdout);
+    return envelope?.is_error === true && (
+      envelope.api_error_status === 401
+      || /^(?:Invalid API key|Not logged in)\b/.test(envelope.result)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function createAbortError(message) {
   return Object.assign(new Error(message), { name: 'AbortError', code: 'ABORT_ERR' });
 }
@@ -222,6 +241,10 @@ export function runClaude(prompt, {
       clearTimeout(forceKillTimer);
       if (code === 0) {
         succeed();
+        return;
+      }
+      if (credentialsRejected(stdout)) {
+        fail(Object.assign(new Error(CLAUDE_AUTH_ERROR), { code: CLAUDE_AUTH_ERROR_CODE }));
         return;
       }
       const what = `claude exited ${code ?? `signal ${signal}`}`;
